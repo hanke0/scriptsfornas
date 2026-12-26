@@ -145,12 +145,14 @@ copy_video_encode() {
 	vexec "${args[@]}"
 }
 
-qsv_encode() {
+qsv_hw_encode() {
 	local args
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
 		-hwaccel qsv -hwaccel_output_format qsv
 		-i "$1" -map 0
+		# h264_qsv needs 8-bit nv12; convert 10-bit sources on GPU
+		-vf scale_qsv=format=nv12
 		# video
 		-c:v ${CODEC}_qsv -global_quality 20
 		# audio
@@ -162,6 +164,82 @@ qsv_encode() {
 		"$2"
 	)
 	vexec "${args[@]}"
+}
+
+qsv_encode() {
+	local args
+	args=(
+		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
+		-i "$1" -map 0
+		# software decode, then hand nv12 frames to QSV encoder
+		-vf format=nv12
+		# video
+		-c:v ${CODEC}_qsv -global_quality 20
+		# audio
+		-c:a aac -b:a 192k
+		# subtitles
+		-c:s mov_text
+		# move moov to the beginning of the file to improve online viewing experience
+		-movflags +faststart
+		"$2"
+	)
+	vexec "${args[@]}"
+}
+
+software_encode() {
+	local encoder args
+	encoder="libx264"
+	if [ "$CODEC" = "hevc" ]; then
+		encoder="libx265"
+	fi
+	args=(
+		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
+		-i "$1" -map 0
+		# video
+		-c:v "$encoder" -crf 20 -pix_fmt yuv420p
+		# audio
+		-c:a aac -b:a 192k
+		# subtitles
+		-c:s mov_text
+		# move moov to the beginning of the file to improve online viewing experience
+		-movflags +faststart
+		"$2"
+	)
+	vexec "${args[@]}"
+}
+
+hw_encode() {
+	local existed=0
+	if [ -e "$output" ]; then
+		existed=1
+	fi
+
+	if support_hwaccel "cuda"; then
+		cude_encode "$input" "$output"
+		return
+	fi
+
+	if support_hwaccel "qsv"; then
+		if qsv_hw_encode "$input" "$output"; then
+			return 0
+		fi
+		# Do not replace a file that already existed unless overwrite was allowed.
+		if [ "$existed" -eq 1 ] && ! istrue "$YES"; then
+			return 1
+		fi
+		echo >&2 "qsv hardware transcode failed, retry with software decode"
+		rm -f -- "$output"
+		YESOPTION='-y'
+		if qsv_encode "$input" "$output"; then
+			return 0
+		fi
+		echo >&2 "qsv encode failed, fallback to software encode"
+		rm -f -- "$output"
+		software_encode "$input" "$output"
+		return
+	fi
+
+	software_encode "$input" "$output"
 }
 
 cude_encode() {
@@ -243,10 +321,6 @@ ${CODEC}_*_${PIX_FMT}_*)
 	copy_video_encode "$input" "$output"
 	;;
 *)
-	if support_hwaccel "cuda"; then
-		cude_encode "$input" "$output"
-	else
-		qsv_encode "$input" "$output"
-	fi
+	hw_encode
 	;;
 esac
