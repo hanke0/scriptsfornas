@@ -9,7 +9,7 @@ Convert to mp4 format fit for online viewing.
 
 OPTION:
     -y, --yes     yes to all questions, overwrite output file without asking.
-    -c, --codec   codec to use, default to h264.
+    -c, --codec=CODEC   codec to use: h264 or hevc/h265, default to h264.
     -a, --audio   audio codec to use, default to aac.
     -p, --pix_fmt pix_fmt to use, default to yuv420p.
     -v, --verbose show full ffmpeg logs.
@@ -41,14 +41,20 @@ case "$CODEC" in
 h264 | "")
 	CODEC="h264"
 	;;
-hevc)
+hevc | h265)
 	CODEC="hevc"
 	;;
 *)
-	echo >&2 "unknown codec: $CODEC, select h264 or hevc"
+	echo >&2 "unknown codec: $CODEC, select h264, hevc or h265"
 	exit 1
 	;;
 esac
+
+# Chrome plays HEVC in MP4 when the sample entry is hvc1.
+VIDEO_TAG_ARGS=()
+if [ "$CODEC" = "hevc" ]; then
+	VIDEO_TAG_ARGS=(-tag:v hvc1)
+fi
 
 case "$AUDIO_CODEC" in
 aac | "")
@@ -80,6 +86,38 @@ if istrue "$VERBOSE"; then
 	loglevel=()
 fi
 
+ffmpeg_pid=""
+
+on_signal() {
+	local sig="$1"
+	trap - INT TERM
+	if [ -n "$ffmpeg_pid" ] && kill -0 "$ffmpeg_pid" 2>/dev/null; then
+		kill -s "$sig" "$ffmpeg_pid" 2>/dev/null || true
+		wait "$ffmpeg_pid" 2>/dev/null || true
+	fi
+	if [ "$sig" = INT ]; then
+		# Die from SIGINT so a parent for/while loop also stops.
+		kill -INT $$
+	fi
+	exit 143
+}
+
+trap 'on_signal INT' INT
+trap 'on_signal TERM' TERM
+
+# Run ffmpeg in the background and wait, so Ctrl+C can stop the script
+# instead of being swallowed while bash waits for a foreground ffmpeg.
+vexec() {
+	local status=0
+	printf >&2 '%q ' "$@"
+	printf >&2 "\n"
+	"$@" &
+	ffmpeg_pid=$!
+	wait "$ffmpeg_pid" || status=$?
+	ffmpeg_pid=""
+	return "$status"
+}
+
 audio_codec() {
 	"$FFPROBE" -v error -select_streams a:0 \
 		-show_entries \
@@ -100,6 +138,10 @@ pix_fmt() {
 	"$FFPROBE" -v error -select_streams v:0 -show_entries stream=pix_fmt -of default=noprint_wrappers=1:nokey=1 "$1"
 }
 
+video_tag() {
+	"$FFPROBE" -v error -select_streams v:0 -show_entries stream=codec_tag_string -of default=noprint_wrappers=1:nokey=1 "$1"
+}
+
 just_copy() {
 	echo >&2 "just copy file: $1 -> $2"
 	if istrue "$YES"; then
@@ -116,6 +158,7 @@ copy_encode() {
 		-i "$1" -map 0
 		# video
 		-c:v copy
+		"${VIDEO_TAG_ARGS[@]}"
 		# audio
 		-c:a copy
 		# subtitles
@@ -134,6 +177,7 @@ copy_video_encode() {
 		-i "$1" -map 0
 		# video
 		-c:v copy
+		"${VIDEO_TAG_ARGS[@]}"
 		# audio
 		-c:a aac -b:a 192k
 		# subtitles
@@ -155,6 +199,7 @@ qsv_hw_encode() {
 		-vf scale_qsv=format=nv12
 		# video
 		-c:v ${CODEC}_qsv -global_quality 20
+		"${VIDEO_TAG_ARGS[@]}"
 		# audio
 		-c:a aac -b:a 192k
 		# subtitles
@@ -175,6 +220,7 @@ qsv_encode() {
 		-vf format=nv12
 		# video
 		-c:v ${CODEC}_qsv -global_quality 20
+		"${VIDEO_TAG_ARGS[@]}"
 		# audio
 		-c:a aac -b:a 192k
 		# subtitles
@@ -197,6 +243,7 @@ software_encode() {
 		-i "$1" -map 0
 		# video
 		-c:v "$encoder" -crf 20 -pix_fmt yuv420p
+		"${VIDEO_TAG_ARGS[@]}"
 		# audio
 		-c:a aac -b:a 192k
 		# subtitles
@@ -248,7 +295,8 @@ cude_encode() {
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
 		-hwaccel cuda
 		-i "$1" -map 0
-		-c:v ${CODEC}_nvenc -cq 20
+		-c:v ${CODEC}_nvenc -cq 20 -pix_fmt "$PIX_FMT"
+		"${VIDEO_TAG_ARGS[@]}"
 		# audio
 		-c:a aac -b:a 192k
 		# 字幕
@@ -307,11 +355,19 @@ if is_mp4_format "$input"; then
 else
 	codec="${codec}_notmp4"
 fi
+if [ "$CODEC" = "hevc" ]; then
+	codec="${codec}_$(video_tag "$input")"
+fi
 
 echo >&2 "-- CODEC: ${codec}"
 
+ready_suffix=""
+if [ "$CODEC" = "hevc" ]; then
+	ready_suffix="_hvc1"
+fi
+
 case "$codec" in
-${CODEC}_${AUDIO_CODEC}_${PIX_FMT}_faststart_mp4)
+${CODEC}_${AUDIO_CODEC}_${PIX_FMT}_faststart_mp4${ready_suffix})
 	just_copy "$input" "$output"
 	;;
 ${CODEC}_${AUDIO_CODEC}_${PIX_FMT}_*)
