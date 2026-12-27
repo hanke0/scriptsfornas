@@ -155,7 +155,7 @@ copy_encode() {
 	local args
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
-		-i "$1" -map 0
+		-i "$1" -map 0 -map -0:d
 		# video
 		-c:v copy
 		"${VIDEO_TAG_ARGS[@]}"
@@ -174,7 +174,7 @@ copy_video_encode() {
 	local args
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
-		-i "$1" -map 0
+		-i "$1" -map 0 -map -0:d
 		# video
 		-c:v copy
 		"${VIDEO_TAG_ARGS[@]}"
@@ -194,7 +194,7 @@ qsv_hw_encode() {
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
 		-hwaccel qsv -hwaccel_output_format qsv
-		-i "$1" -map 0
+		-i "$1" -map 0 -map -0:d
 		# h264_qsv needs 8-bit nv12; convert 10-bit sources on GPU
 		-vf scale_qsv=format=nv12
 		# video
@@ -215,7 +215,7 @@ qsv_encode() {
 	local args
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
-		-i "$1" -map 0
+		-i "$1" -map 0 -map -0:d
 		# software decode, then hand nv12 frames to QSV encoder
 		-vf format=nv12
 		# video
@@ -240,7 +240,7 @@ software_encode() {
 	fi
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
-		-i "$1" -map 0
+		-i "$1" -map 0 -map -0:d
 		# video
 		-c:v "$encoder" -crf 20 -pix_fmt yuv420p
 		"${VIDEO_TAG_ARGS[@]}"
@@ -294,7 +294,7 @@ cude_encode() {
 	args=(
 		"$FFMPEG" -hide_banner "${loglevel[@]}" $YESOPTION
 		-hwaccel cuda
-		-i "$1" -map 0
+		-i "$1" -map 0 -map -0:d
 		-c:v ${CODEC}_nvenc -cq 20 -pix_fmt "$PIX_FMT"
 		"${VIDEO_TAG_ARGS[@]}"
 		# audio
